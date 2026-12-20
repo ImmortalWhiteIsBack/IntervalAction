@@ -16,59 +16,36 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 public class IntervalActionTests
 {
 	[TestMethod]
-	public Task StartReturnsWithNoAvailableWorker()
-	{
-		TaskCompletionSource completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-		Thread coordinator = new(() =>
-		{
-			ThreadPool.GetMinThreads(out int originalMin, out int minIo);
-			ThreadPool.GetMaxThreads(out int originalMax, out int maxIo);
-			TaskCompletionSource startup = new();
-			Exception? failure = null;
-			try
+	public Task StartReturnsWithNoAvailableWorker() =>
+		Task.Factory.StartNew(
+			static () =>
 			{
-				if (!ThreadPool.SetMinThreads(1, minIo) || !ThreadPool.SetMaxThreads(1, maxIo))
+				ThreadPool.GetMinThreads(out int originalMin, out int minIo);
+				ThreadPool.GetMaxThreads(out int originalMax, out int maxIo);
+				try
 				{
-					Assert.Inconclusive("The runtime does not permit adjusting its worker pool.");
+					if (!ThreadPool.SetMinThreads(1, minIo) || !ThreadPool.SetMaxThreads(1, maxIo))
+					{
+						Assert.Inconclusive("The runtime does not permit adjusting its worker pool.");
+					}
+
+					Task startup = Task.Run(static () =>
+					{
+						using IntervalAction interval = IntervalAction.Start(new() { Action = static () => { } });
+					});
+					Assert.IsTrue(
+						startup.Wait(TimeSpan.FromSeconds(2)),
+						"Start waited for an additional worker while already running on the only worker.");
 				}
-
-				ThreadPool.QueueUserWorkItem(_ =>
+				finally
 				{
-					try
-					{
-						using IntervalAction interval = IntervalAction.Start(new());
-						startup.SetResult();
-					}
-					catch (Exception ex)
-					{
-						startup.SetException(ex);
-					}
-				});
-
-				Assert.IsTrue(startup.Task.Wait(TimeSpan.FromSeconds(2)),
-					"Start waited for an additional worker while already running on the only worker.");
-			}
-			catch (Exception ex)
-			{
-				failure = ex;
-			}
-			finally
-			{
-				ThreadPool.SetMaxThreads(originalMax, maxIo);
-				ThreadPool.SetMinThreads(originalMin, minIo);
-			}
-			if (failure is null)
-			{
-				completion.SetResult();
-			}
-			else
-			{
-				completion.SetException(failure);
-			}
-		}) { IsBackground = true };
-		coordinator.Start();
-		return completion.Task;
-	}
+					ThreadPool.SetMaxThreads(originalMax, maxIo);
+					ThreadPool.SetMinThreads(originalMin, minIo);
+				}
+			},
+			CancellationToken.None,
+			TaskCreationOptions.LongRunning,
+			TaskScheduler.Default);
 
 	[TestMethod]
 	public async Task ActionExecutesAfterIntervalFromLastCompletion()
